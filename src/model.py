@@ -185,7 +185,9 @@ def _build_pipeline() -> Pipeline:
 
 def _build_estimator():
     """Return the sklearn estimator. Swap this line to change the algorithm."""
-    return LinearRegression()
+    from sklearn.ensemble import RandomForestRegressor
+
+    return RandomForestRegressor(n_estimators=100, random_state=42)
     # ── Regression alternatives ───────────────────────────────────────
     # from sklearn.linear_model import Ridge, Lasso
     # return Ridge(alpha=1.0)

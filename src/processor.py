@@ -63,7 +63,11 @@ def preprocess_features(df: pd.DataFrame) -> pd.DataFrame:
 # ------------------------------------------------------------------
 
 def _clean(df: pd.DataFrame, *, require_target: bool) -> pd.DataFrame:
-    """Basic cleaning applied before every split."""
+    """Basic cleaning and date feature extraction applied before every split."""
+    df = df.copy()
+    if "date" in df.columns:
+        df = _add_date_features(df, "date")
+
     before = len(df)
 
     cols_to_check = [settings.TARGET_COLUMN] if require_target else []
