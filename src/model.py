@@ -218,3 +218,88 @@ def _evaluate(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
         "accuracy": float(accuracy_score(y_true, y_pred)),
         "f1_weighted": float(f1_score(y_true, y_pred, average="weighted")),
     }
+
+
+def get_available_estimators() -> dict[str, object]:
+    """Return a dict of estimator_name -> unfitted sklearn-compatible estimator."""
+    from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+    from sklearn.linear_model import Ridge
+
+    estimators: dict[str, object] = {
+        "LinearRegression": LinearRegression(),
+        "Ridge": Ridge(alpha=1.0),
+        "RandomForest": RandomForestRegressor(n_estimators=100, random_state=42),
+        "GradientBoosting": GradientBoostingRegressor(n_estimators=100, random_state=42),
+    }
+    try:
+        from xgboost import XGBRegressor
+
+        estimators["XGBoost"] = XGBRegressor(
+            n_estimators=100, learning_rate=0.1, random_state=42, verbosity=0
+        )
+    except ImportError:
+        pass
+
+    try:
+        from lightgbm import LGBMRegressor
+
+        estimators["LightGBM"] = LGBMRegressor(
+            n_estimators=100, learning_rate=0.1, random_state=42, verbose=-1
+        )
+    except ImportError:
+        pass
+
+    return estimators
+
+
+def compare_models(
+    X: pd.DataFrame, y: pd.Series
+) -> tuple[pd.DataFrame, dict[str, "Model"]]:
+    """Train and evaluate all available estimators on the same train/val split.
+
+    Returns:
+        (results_df sorted by lowest RMSE, dict of model_name -> fitted Model)
+    """
+    import time
+
+    from src import settings
+
+    X_train, X_val, y_train, y_val = train_test_split(
+        X,
+        y,
+        test_size=settings.TEST_SIZE,
+        random_state=settings.RANDOM_STATE,
+    )
+
+    records: list[dict[str, float | str]] = []
+    fitted_models: dict[str, Model] = {}
+
+    for name, estimator in get_available_estimators().items():
+        preprocessor = _build_pipeline().named_steps["preprocessor"]
+        pipe = Pipeline([("preprocessor", preprocessor), ("estimator", estimator)])
+
+        t0 = time.perf_counter()
+        pipe.fit(X_train, y_train)
+        elapsed = time.perf_counter() - t0
+
+        y_pred = pipe.predict(X_val)
+        metrics = _evaluate(y_val.to_numpy(), y_pred)
+
+        m = Model()
+        m._pipeline = pipe
+        m._fitted = True
+        fitted_models[name] = m
+
+        records.append(
+            {
+                "Model": name,
+                "MAE": round(metrics["mae"], 3),
+                "RMSE": round(metrics["rmse"], 3),
+                "R2": round(metrics["r2"], 4),
+                "Train Time (s)": round(elapsed, 3),
+            }
+        )
+
+    results_df = pd.DataFrame(records).sort_values("RMSE", ascending=True).reset_index(drop=True)
+    return results_df, fitted_models
+

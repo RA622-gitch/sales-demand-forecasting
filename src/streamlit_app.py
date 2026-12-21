@@ -21,8 +21,8 @@ import plotly.express as px
 import streamlit as st
 from dotenv import load_dotenv
 
-from src import database, processor, settings
-from src.model import Model
+from src import database, extractor, output, processor, settings
+from src.model import Model, compare_models
 
 load_dotenv()
 
@@ -70,8 +70,13 @@ def main() -> None:
     _render_kpis(filtered_df)
     st.divider()
 
-    tab_analytics, tab_simulator, tab_data = st.tabs(
-        ["📊 Forecast & Analytics", "🎛️ Live What-If Simulator", "📋 Data & Export"]
+    tab_analytics, tab_simulator, tab_compare, tab_data = st.tabs(
+        [
+            "📊 Forecast & Analytics",
+            "🎛️ Live What-If Simulator",
+            "⚖️ Model Comparison",
+            "📋 Data & Export",
+        ]
     )
 
     with tab_analytics:
@@ -79,6 +84,9 @@ def main() -> None:
 
     with tab_simulator:
         _render_simulator_tab(df)
+
+    with tab_compare:
+        _render_model_comparison_tab()
 
     with tab_data:
         _render_data_tab(filtered_df)
@@ -276,6 +284,84 @@ def _render_simulator_tab(df: pd.DataFrame) -> None:
     m1.metric("Predicted Demand", f"{pred_units:.1f} units", delta=f"{delta_pct:+.1f}% vs {sim_cat} avg")
     m2.metric("Projected Revenue", f"₹{est_rev:,.0f}")
     m3.metric("Weekend?", "Yes" if sim_date.weekday() >= 5 else "No")
+
+
+def _render_model_comparison_tab() -> None:
+    """Benchmark multiple ML algorithms and allow activating the best model."""
+    st.subheader("⚖️ Multi-Model Benchmark & Selection")
+    st.write(
+        "Compare `LinearRegression`, `Ridge`, `RandomForest`, `GradientBoosting` "
+        "(plus `XGBoost` & `LightGBM` if installed) on the same validation split."
+    )
+
+    if st.button("🚀 Run Model Benchmark", type="primary"):
+        with st.spinner("Training and evaluating models..."):
+            raw_train = extractor.load_training_data()
+            X, y = processor.preprocess(raw_train)
+            results_df, fitted_models = compare_models(X, y)
+            st.session_state["benchmark_results"] = results_df
+            st.session_state["benchmark_models"] = fitted_models
+
+    results_df = st.session_state.get("benchmark_results")
+    fitted_models = st.session_state.get("benchmark_models")
+
+    if results_df is None or fitted_models is None:
+        st.info("Click **🚀 Run Model Benchmark** above to compare models.")
+        return
+
+    best_row = results_df.iloc[0]
+    st.success(
+        f"🏆 Best Model: **{best_row['Model']}** — "
+        f"RMSE: `{best_row['RMSE']}` | MAE: `{best_row['MAE']}` | R²: `{best_row['R2']}`"
+    )
+
+    st.dataframe(results_df, use_container_width=True, hide_index=True)
+
+    c1, c2 = st.columns(2)
+    with c1:
+        err_melted = results_df.melt(
+            id_vars="Model", value_vars=["MAE", "RMSE"], var_name="Metric", value_name="Error"
+        )
+        fig_err = px.bar(
+            err_melted,
+            x="Model",
+            y="Error",
+            color="Metric",
+            barmode="group",
+            title="Validation Error Comparison (Lower is Better)",
+        )
+        st.plotly_chart(fig_err, use_container_width=True)
+
+    with c2:
+        fig_r2 = px.bar(
+            results_df,
+            x="Model",
+            y="R2",
+            color="Model",
+            title="R² Score Comparison (Higher is Better)",
+        )
+        fig_r2.update_layout(showlegend=False)
+        st.plotly_chart(fig_r2, use_container_width=True)
+
+    st.divider()
+    st.subheader("Activate a Model for Live Forecasting")
+    chosen_name = st.selectbox(
+        "Choose model to save as active (`data/model.joblib`)",
+        options=results_df["Model"].tolist(),
+        index=0,
+    )
+    if st.button("💾 Save Selected Model & Refresh Forecast"):
+        with st.spinner(f"Activating {chosen_name} and updating predictions..."):
+            chosen_model = fitted_models[chosen_name]
+            chosen_model.save()
+            raw_inf = extractor.load_inference_data()
+            X_inf = processor.preprocess_features(raw_inf)
+            preds = chosen_model.predict(X_inf)
+            rows = output.format_predictions(raw_inf, preds)
+            database.save_predictions(rows)
+            _load_trained_model.clear()
+        st.success(f"✅ Activated **{chosen_name}** and refreshed {len(rows)} predictions!")
+        st.rerun()
 
 
 def _render_data_tab(df: pd.DataFrame) -> None:
