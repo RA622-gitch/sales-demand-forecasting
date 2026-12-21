@@ -303,3 +303,60 @@ def compare_models(
     results_df = pd.DataFrame(records).sort_values("RMSE", ascending=True).reset_index(drop=True)
     return results_df, fitted_models
 
+
+def get_feature_importance(model: "Model") -> pd.DataFrame:
+    """Extract normalized feature importances from the fitted pipeline."""
+    preprocessor = model._pipeline.named_steps["preprocessor"]
+    estimator = model._pipeline.named_steps["estimator"]
+
+    raw_names = preprocessor.get_feature_names_out()
+    clean_names = [
+        name.split("__", 1)[1] if "__" in name else name for name in raw_names
+    ]
+
+    if hasattr(estimator, "feature_importances_"):
+        raw_imp = np.asarray(estimator.feature_importances_, dtype=float)
+    elif hasattr(estimator, "coef_"):
+        raw_imp = np.abs(np.asarray(estimator.coef_, dtype=float)).ravel()
+    else:
+        return pd.DataFrame(columns=["Feature", "Importance", "Importance (%)"])
+
+    total = raw_imp.sum()
+    norm_imp = raw_imp / total if total > 0 else raw_imp
+
+    imp_df = (
+        pd.DataFrame(
+            {
+                "Feature": clean_names,
+                "Importance": np.round(norm_imp, 4),
+                "Importance (%)": np.round(norm_imp * 100.0, 2),
+            }
+        )
+        .sort_values("Importance", ascending=False)
+        .reset_index(drop=True)
+    )
+    return imp_df
+
+
+def evaluate_on_validation(
+    model: "Model", X: pd.DataFrame, y: pd.Series
+) -> tuple[dict[str, float], pd.DataFrame]:
+    """Evaluate a fitted Model on the standard validation split and return actual vs predicted."""
+    from src import settings
+
+    _, X_val, _, y_val = train_test_split(
+        X,
+        y,
+        test_size=settings.TEST_SIZE,
+        random_state=settings.RANDOM_STATE,
+    )
+    y_pred = model.predict(X_val)
+    metrics = _evaluate(y_val.to_numpy(), y_pred)
+    eval_df = pd.DataFrame(
+        {
+            "Actual": y_val.to_numpy(),
+            "Predicted": np.round(y_pred, 2),
+        }
+    )
+    return metrics, eval_df
+

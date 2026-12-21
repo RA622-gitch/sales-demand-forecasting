@@ -22,7 +22,12 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from src import database, extractor, output, processor, settings
-from src.model import Model, compare_models
+from src.model import (
+    Model,
+    compare_models,
+    evaluate_on_validation,
+    get_feature_importance,
+)
 
 load_dotenv()
 
@@ -70,11 +75,12 @@ def main() -> None:
     _render_kpis(filtered_df)
     st.divider()
 
-    tab_analytics, tab_simulator, tab_compare, tab_data = st.tabs(
+    tab_analytics, tab_simulator, tab_compare, tab_insights, tab_data = st.tabs(
         [
             "📊 Forecast & Analytics",
             "🎛️ Live What-If Simulator",
             "⚖️ Model Comparison",
+            "🧠 Model Insights",
             "📋 Data & Export",
         ]
     )
@@ -87,6 +93,9 @@ def main() -> None:
 
     with tab_compare:
         _render_model_comparison_tab()
+
+    with tab_insights:
+        _render_model_insights_tab()
 
     with tab_data:
         _render_data_tab(filtered_df)
@@ -362,6 +371,74 @@ def _render_model_comparison_tab() -> None:
             _load_trained_model.clear()
         st.success(f"✅ Activated **{chosen_name}** and refreshed {len(rows)} predictions!")
         st.rerun()
+
+
+def _render_model_insights_tab() -> None:
+    """Display feature importances and validation Actual vs Predicted diagnostics."""
+    st.subheader("🧠 Model Insights & Explainability")
+    model = _load_trained_model()
+    if model is None:
+        st.error("Trained model not found at `data/model.joblib`. Run `python -m src.main train` first.")
+        return
+
+    estimator_name = type(model._pipeline.named_steps["estimator"]).__name__
+    st.caption(f"Active Model: **{estimator_name}** (`data/model.joblib`)")
+
+    imp_df = get_feature_importance(model)
+
+    raw_train = extractor.load_training_data()
+    X, y = processor.preprocess(raw_train)
+    metrics, eval_df = evaluate_on_validation(model, X, y)
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Validation MAE", f"{metrics['mae']:.2f} units")
+    m2.metric("Validation RMSE", f"{metrics['rmse']:.2f} units")
+    m3.metric("Validation R²", f"{metrics['r2']:.4f}")
+
+    st.divider()
+    col_left, col_right = st.columns(2)
+
+    with col_left:
+        if not imp_df.empty:
+            fig_imp = px.bar(
+                imp_df.sort_values("Importance (%)", ascending=True),
+                x="Importance (%)",
+                y="Feature",
+                orientation="h",
+                color="Importance (%)",
+                title="Feature Importance (% Contribution to Demand)",
+            )
+            fig_imp.update_layout(showlegend=False)
+            st.plotly_chart(fig_imp, use_container_width=True)
+
+            top3 = imp_df.head(3)
+            drivers = ", ".join(
+                f"**{r['Feature']}** ({r['Importance (%)']}%)"
+                for _, r in top3.iterrows()
+            )
+            st.info(f"🔑 Top 3 Demand Drivers: {drivers}")
+        else:
+            st.info("Feature importance is not available for this estimator type.")
+
+    with col_right:
+        fig_val = px.scatter(
+            eval_df,
+            x="Actual",
+            y="Predicted",
+            opacity=0.65,
+            title="Validation: Actual vs Predicted Units",
+            labels={"Actual": "Actual Units Sold", "Predicted": "Predicted Units"},
+        )
+        max_val = float(max(eval_df["Actual"].max(), eval_df["Predicted"].max()))
+        fig_val.add_shape(
+            type="line",
+            x0=0,
+            y0=0,
+            x1=max_val,
+            y1=max_val,
+            line=dict(color="red", dash="dash"),
+        )
+        st.plotly_chart(fig_val, use_container_width=True)
 
 
 def _render_data_tab(df: pd.DataFrame) -> None:
